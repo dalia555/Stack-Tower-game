@@ -140,6 +140,22 @@ struct Block
 
 
 // =====================================
+// GHOST RECORDING SYSTEM
+// =====================================
+
+struct GhostBlock
+{
+    float x, y, z;
+    float width, height, depth;
+};
+
+std::vector<GhostBlock> bestTower;
+std::vector<GhostBlock> currentTowerRecord;
+
+bool showGhost = true;
+
+
+// =====================================
 // GAME ARRAYS
 // =====================================
 
@@ -150,6 +166,11 @@ bool windActive = false;
 float windForce = 0.0f;
 float windTime = 0.0f;
 
+const float WIND_DURATION = 5.0f;
+const float WIND_INTERVAL = 10.0f;
+const float MAX_WIND_FORCE = 0.025f;
+
+float windDirection = 1.0f;
 int bonusScore = 0;
 
 // =====================================
@@ -242,6 +263,7 @@ glMatrixMode(GL_MODELVIEW);
 // DRAW 3D BLOCK
 // =====================================
 
+
 void drawBlock(
     float x, float y, float z,
     float width, float height, float depth,
@@ -252,40 +274,33 @@ void drawBlock(
 
     glTranslatef(x, y, z);
 
-    // Draw subtle dark underside
-    glPushMatrix();
-
-    glTranslatef(0.0f, -0.48f, 0.0f);
-    glScalef(width * 0.99f, 0.025f, depth * 0.99f);
-
-    glDisable(GL_LIGHTING);
-    glColor3f(r * 0.30f, g * 0.30f, b * 0.35f);
-
-    glutSolidCube(1.0f);
-
+    // Main block
     glEnable(GL_LIGHTING);
+    glColor3f(r, g, b);
 
+    glPushMatrix();
+    glScalef(width, height, depth);
+    glutSolidCube(1.0f);
     glPopMatrix();
 
-    // Main block
-    glScalef(width, height, depth);
-
-    glColor3f(r, g, b);
-    glutSolidCube(1.0f);
-
-    // Dark subtle edges
+    // Dark outline
     glDisable(GL_LIGHTING);
+    glColor3f(
+        r * 0.35f,
+        g * 0.35f,
+        b * 0.45f
+    );
 
-    glColor3f(r * 0.35f, g * 0.35f, b * 0.45f);
-
-    glLineWidth(1.2f);
+    glLineWidth(1.5f);
+    glScalef(width, height, depth);
     glutWireCube(1.003f);
     glLineWidth(1.0f);
 
-    glEnable(GL_LIGHTING);
-
     glPopMatrix();
+
+    glEnable(GL_LIGHTING);
 }
+
 
 // =====================================
 // BLUE TO PINK GRADIENT
@@ -344,21 +359,37 @@ void getLayerColor(
 // =====================================
 // INITIALIZE TOWER
 // =====================================
+
 void saveBestScore()
 {
     if (score > bestScore)
     {
         bestScore = score;
 
+        bestTower = currentTowerRecord;
+
         FILE* file = fopen("bestscore.txt", "w");
 
         if (file != NULL)
         {
-            fprintf(file, "%d", bestScore);
+            fprintf(file, "%d\n", bestScore);
+
+            fprintf(file, "%d\n",
+                (int)bestTower.size());
+
+            for (const GhostBlock& b : bestTower)
+            {
+                fprintf(file,
+                    "%f %f %f %f %f %f\n",
+                    b.x, b.y, b.z,
+                    b.width, b.height, b.depth);
+            }
+
             fclose(file);
         }
     }
 }
+
 
 void loadBestScore()
 {
@@ -366,10 +397,29 @@ void loadBestScore()
 
     if (file != NULL)
     {
+        int count = 0;
+
         fscanf(file, "%d", &bestScore);
+        fscanf(file, "%d", &count);
+
+        bestTower.clear();
+
+        for (int i = 0; i < count; i++)
+        {
+            GhostBlock b;
+
+            fscanf(file,
+                "%f %f %f %f %f %f",
+                &b.x, &b.y, &b.z,
+                &b.width, &b.height, &b.depth);
+
+            bestTower.push_back(b);
+        }
+
         fclose(file);
     }
-} 
+}
+
 
 void initializeTower()
 {
@@ -382,7 +432,11 @@ void initializeTower()
     0.09f, 0.20f, 0.65f,
     NORMAL
 });
-   
+   currentTowerRecord.clear();
+   currentTowerRecord.push_back({
+    0.0f, 0.5f, 0.0f,
+    4.0f, 1.0f, 4.0f
+});
 
     level = 1;
     score = 0;
@@ -398,6 +452,12 @@ void initializeTower()
 
     movingSpeed = 0.04f;
     placementLimit = 3.0f;
+
+    windActive = false;
+windForce = 0.0f;
+windTime = 0.0f;
+windDirection = 1.0f;
+bonusScore = 0;
 
     nextBlockType = NORMAL;
     chooseNextBlockType();
@@ -559,7 +619,54 @@ if (support.type == HEAVY)
 
         break;
     }
-} 
+} void updateWind()
+{
+        if (gameOver || paused || towerUnstable)
+{
+    windForce = 0.0f;
+    windActive = false;
+    return;
+}
+    windTime += 0.016f;
+
+    // Activate wind periodically
+    if (!windActive && windTime >= WIND_INTERVAL)
+    {
+        windActive = true;
+
+        windTime = 0.0f;
+
+        windDirection = (rand() % 2 == 0)
+            ? 1.0f : -1.0f;
+    }
+
+    if (windActive)
+    {
+        // Sine-based wind force
+        windForce =
+            MAX_WIND_FORCE *
+            std::sin(windTime * 3.0f);
+
+        // Apply wind in the active movement direction
+        if (movingOnX)
+        {
+            movingX += windForce * windDirection;
+        }
+        else
+        {
+            movingZ += windForce * windDirection;
+        }
+
+        // Stop wind after its duration
+        if (windTime >= WIND_DURATION)
+        {
+            windActive = false;
+
+            windTime = 0.0f;
+            windForce = 0.0f;
+        }
+    }
+}
 void updateTowerPhysics()
 {
     if (!towerUnstable || towerCollapsing)
@@ -681,6 +788,44 @@ void drawTower()
     }
 }
 
+void drawGhostTower()
+{
+    if (!showGhost || bestTower.empty())
+        return;
+
+    glDisable(GL_LIGHTING);
+glDisable(GL_DEPTH_TEST);
+glEnable(GL_BLEND);
+glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.3f, 0.9f, 1.0f, 0.35f);
+
+    glLineWidth(2.0f);
+
+    for (const GhostBlock& b : bestTower)
+    {
+        glPushMatrix();
+
+        glTranslatef(b.x, b.y, b.z);
+
+        glScalef(
+            b.width,
+            b.height,
+            b.depth
+        );
+
+        glutWireCube(1.01f);
+
+        glPopMatrix();
+    }
+
+    glLineWidth(1.0f);
+
+    glDisable(GL_BLEND);
+glEnable(GL_DEPTH_TEST);
+glEnable(GL_LIGHTING);
+}
+
+
 
 // =====================================
 // DRAW FRAGMENTS
@@ -745,33 +890,60 @@ void drawMovingBlock()
 (nextBlockType == HEAVY) ? 0.7f : 0.12f
     );
 
-    if (perfectFlashFrames > 0)
-    {
-        glPushMatrix();
+    
+if (perfectFlashFrames > 0)
+{
+    glDisable(GL_LIGHTING);
 
-        glTranslatef(
-            movingX,
-            level + 0.5f,
-            movingZ
-        );
+    // Outer glow
+    glPushMatrix();
 
-        glScalef(
-            movingWidth * 1.04f,
-            blockHeight * 1.04f,
-            movingDepth * 1.04f
-        );
+    glTranslatef(
+        movingX,
+        level + 0.5f,
+        movingZ
+    );
 
-        glColor3f(1.0f, 1.0f, 0.65f);
+    glScalef(
+        movingWidth * 1.12f,
+        blockHeight * 1.12f,
+        movingDepth * 1.12f
+    );
 
-        glLineWidth(3.0f);
+    glColor3f(1.0f, 0.75f, 0.2f);
 
-        glutWireCube(1.0f);
+    glLineWidth(5.0f);
+    glutWireCube(1.0f);
 
-        glLineWidth(1.0f);
+    glPopMatrix();
 
-        glPopMatrix();
-    }
-} 
+    // Bright inner outline
+    glPushMatrix();
+
+    glTranslatef(
+        movingX,
+        level + 0.5f,
+        movingZ
+    );
+
+    glScalef(
+        movingWidth * 1.04f,
+        blockHeight * 1.04f,
+        movingDepth * 1.04f
+    );
+
+    glColor3f(1.0f, 1.0f, 0.7f);
+
+    glLineWidth(2.0f);
+    glutWireCube(1.0f);
+
+    glPopMatrix();
+
+    glLineWidth(1.0f);
+
+    glEnable(GL_LIGHTING);
+}
+}
 
 void drawMovementArrows()
 {
@@ -1104,6 +1276,14 @@ void dropBlock()
     r, g, b,
     nextBlockType
 });
+currentTowerRecord.push_back({
+    movingX,
+    level + 0.5f,
+    movingZ,
+    movingWidth,
+    blockHeight,
+    movingDepth
+});
 // Bonus block reward
 if (nextBlockType == BONUS)
 {
@@ -1237,7 +1417,17 @@ void drawHUD()
     "BLOCK SIZE: %.2f x %.2f",
     movingWidth,
     movingDepth
-);
+); 
+
+if (windActive)
+{
+    glColor3f(0.3f, 0.8f, 1.0f);
+
+    drawText(
+        25, 520,
+        "WIND ACTIVE!"
+    );
+}
 
 glColor3f(0.4f, 0.85f, 1.0f);
 
@@ -1373,13 +1563,13 @@ void display()
         0.0f
     );
 
-   drawTower();
+drawGhostTower();
+drawTower();
 drawGuideLines();
 drawFragments();
 drawMovingBlock();
 drawMovementArrows();
 drawHUD();
-
     glutSwapBuffers();
 }
 
@@ -1397,6 +1587,7 @@ void update(int value)
         updateSpeed();
         updateFragments();
         updateTowerPhysics();
+        updateWind();
 
         if (perfectFlashFrames > 0)
         {
