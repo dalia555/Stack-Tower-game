@@ -146,7 +146,11 @@ struct Block
 struct GhostBlock
 {
     float x, y, z;
+
     float width, height, depth;
+
+    float offsetX;
+    float offsetZ;
 };
 
 std::vector<GhostBlock> bestTower;
@@ -164,7 +168,9 @@ std::vector<Fragment> fragments;
 bool windActive = false;
 
 float windForce = 0.0f;
-float windTime = 0.0f;
+
+float windTimer = 0.0f;
+float windDurationTimer = 0.0f;
 
 const float WIND_DURATION = 5.0f;
 const float WIND_INTERVAL = 10.0f;
@@ -379,11 +385,13 @@ void saveBestScore()
 
             for (const GhostBlock& b : bestTower)
             {
-                fprintf(file,
-                    "%f %f %f %f %f %f\n",
-                    b.x, b.y, b.z,
-                    b.width, b.height, b.depth);
-            }
+                
+                    fprintf(file,
+                          "%f %f %f %f %f %f %f %f\n",
+                           b.x, b.y, b.z,
+                           b.width, b.height, b.depth,
+                           b.offsetX, b.offsetZ);
+                }
 
             fclose(file);
         }
@@ -409,9 +417,10 @@ void loadBestScore()
             GhostBlock b;
 
             fscanf(file,
-                "%f %f %f %f %f %f",
-                &b.x, &b.y, &b.z,
-                &b.width, &b.height, &b.depth);
+    "%f %f %f %f %f %f %f %f",
+    &b.x, &b.y, &b.z,
+    &b.width, &b.height, &b.depth,
+    &b.offsetX, &b.offsetZ);
 
             bestTower.push_back(b);
         }
@@ -435,11 +444,12 @@ void initializeTower()
    currentTowerRecord.clear();
    currentTowerRecord.push_back({
     0.0f, 0.5f, 0.0f,
-    4.0f, 1.0f, 4.0f
+    4.0f, 1.0f, 4.0f,
+    0.0f, 0.0f
 });
-
     level = 1;
     score = 0;
+    bonusScore = 0;
 
     movingWidth = 4.0f;
     movingDepth = 4.0f;
@@ -455,9 +465,8 @@ void initializeTower()
 
     windActive = false;
 windForce = 0.0f;
-windTime = 0.0f;
-windDirection = 1.0f;
-bonusScore = 0;
+windTimer = 0.0f;
+windDurationTimer = 0.0f;
 
     nextBlockType = NORMAL;
     chooseNextBlockType();
@@ -502,20 +511,17 @@ void checkTowerStability()
     // Check every supporting layer
     for (int i = 0; i < (int)tower.size() - 1; i++)
     {
-        Block support = tower[i];
+        
+Block support = tower[i];
 
-       float supportMass =
-    support.width * support.height * support.depth;
+// Calculate the center of mass
+// of all blocks ABOVE the supporting block
 
-if (support.type == HEAVY)
-{
-    supportMass *= 2.0f;
-}
+float totalMass = 0.0f;
 
-     float totalMass = supportMass;
+float centerX = 0.0f;
+float centerZ = 0.0f;
 
-     float centerX = support.x * supportMass;
-     float centerZ = support.z * supportMass;
 
         // Calculate COM of all blocks above this layer
         for (int j = i + 1; j < (int)tower.size(); j++)
@@ -619,64 +625,86 @@ if (support.type == HEAVY)
 
         break;
     }
-} void updateWind()
+} 
+    
+void updateWind()
 {
-        if (gameOver || paused || towerUnstable)
-{
-    windForce = 0.0f;
-    windActive = false;
-    return;
-}
-    windTime += 0.016f;
+    const float dt = 0.016f;
 
-    // Activate wind periodically
-    if (!windActive && windTime >= WIND_INTERVAL)
+    if (gameOver || paused || towerUnstable)
     {
-        windActive = true;
-
-        windTime = 0.0f;
-
-        windDirection = (rand() % 2 == 0)
-            ? 1.0f : -1.0f;
+        windForce = 0.0f;
+        windActive = false;
+        return;
     }
 
+    // Wait before activating wind
+    if (!windActive)
+    {
+        windTimer += dt;
+
+        if (windTimer >= WIND_INTERVAL)
+        {
+            windActive = true;
+            windDurationTimer = 0.0f;
+
+            windDirection = (rand() % 2 == 0)
+                ? 1.0f : -1.0f;
+        }
+    }
+
+    // Apply wind while active
     if (windActive)
     {
-        // Sine-based wind force
+        windDurationTimer += dt;
+
         windForce =
             MAX_WIND_FORCE *
-            std::sin(windTime * 3.0f);
+            std::sin(windDurationTimer * 3.0f);
 
-        // Apply wind in the active movement direction
         if (movingOnX)
         {
             movingX += windForce * windDirection;
+
+            movingX = std::max(
+                -placementLimit,
+                std::min(movingX, placementLimit)
+            );
         }
         else
         {
             movingZ += windForce * windDirection;
+
+            movingZ = std::max(
+                -placementLimit,
+                std::min(movingZ, placementLimit)
+            );
         }
 
         // Stop wind after its duration
-        if (windTime >= WIND_DURATION)
+        if (windDurationTimer >= WIND_DURATION)
         {
             windActive = false;
 
-            windTime = 0.0f;
+            windTimer = 0.0f;
+            windDurationTimer = 0.0f;
             windForce = 0.0f;
         }
     }
 }
+
 void updateTowerPhysics()
 {
-    if (!towerUnstable || towerCollapsing)
+    if (!towerUnstable)
         return;
 
     const float dt = 0.016f;
 
+    // Continue rotating even after collapse starts
     float angleRadians =
         towerTilt * 3.14159f / 180.0f;
 
+    // Angular acceleration increases as the tower tilts
     towerAngularAcceleration =
         20.0f + 80.0f * std::sin(angleRadians);
 
@@ -685,38 +713,54 @@ void updateTowerPhysics()
 
     towerTilt += towerAngularVelocity * dt;
 
-    if (towerTilt >= COLLAPSE_ANGLE)
+    // Start game over when the tower reaches
+    // the collapse angle
+    if (towerTilt >= COLLAPSE_ANGLE &&
+        !towerCollapsing)
     {
-        towerTilt = COLLAPSE_ANGLE;
-
         towerCollapsing = true;
         gameOver = true;
 
         saveBestScore();
     }
-}
 
+    // Continue the falling animation
+    // until the tower has rotated completely
+    if (towerTilt > 90.0f)
+    {
+        towerTilt = 90.0f;
+    }
+}
 
 // =====================================
 // UPDATE CAMERA
 // =====================================
 
-
 void updateCamera()
- 
 {
-    // Follow the top of the tower
-    targetCameraY = level + 5.0f;
+    if (!tower.empty())
+    {
+        // Follow the actual top of the tower
+        targetCameraY =
+            tower.back().y + 5.0f;
 
-    // Gradually zoom out as the tower grows
-    targetCameraDistance = 18.0f + level * 0.12f;
+        // Zoom out as the tower grows
+        targetCameraDistance =
+            18.0f + tower.size() * 0.12f;
+    }
 
-    // Smooth camera movement
+    // Exponential smoothing
+    const float dt = 0.016f;
+
+    float alphaY = 1.0f - exp(-4.0f * dt);
+    float alphaDistance = 1.0f - exp(-2.5f * dt);
+
     cameraY +=
-        (targetCameraY - cameraY) * 0.06f;
+        (targetCameraY - cameraY) * alphaY;
 
     cameraDistance +=
-        (targetCameraDistance - cameraDistance) * 0.04f;
+        (targetCameraDistance - cameraDistance)
+        * alphaDistance;
 }
 void updateDifficulty()
 {
@@ -788,24 +832,38 @@ void drawTower()
     }
 }
 
+
 void drawGhostTower()
 {
     if (!showGhost || bestTower.empty())
         return;
 
     glDisable(GL_LIGHTING);
-glDisable(GL_DEPTH_TEST);
-glEnable(GL_BLEND);
-glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_DEPTH_TEST);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
     glColor4f(0.3f, 0.9f, 1.0f, 0.35f);
 
     glLineWidth(2.0f);
 
-    for (const GhostBlock& b : bestTower)
+    float ghostX = bestTower[0].x;
+    float ghostZ = bestTower[0].z;
+
+    for (int i = 0; i < (int)bestTower.size(); i++)
     {
+        const GhostBlock& b = bestTower[i];
+
+        if (i > 0)
+        {
+            ghostX += b.offsetX;
+            ghostZ += b.offsetZ;
+        }
+
         glPushMatrix();
 
-        glTranslatef(b.x, b.y, b.z);
+        glTranslatef(ghostX, b.y, ghostZ);
 
         glScalef(
             b.width,
@@ -821,11 +879,10 @@ glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glLineWidth(1.0f);
 
     glDisable(GL_BLEND);
-glEnable(GL_DEPTH_TEST);
-glEnable(GL_LIGHTING);
+
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_LIGHTING);
 }
-
-
 
 // =====================================
 // DRAW FRAGMENTS
@@ -1019,6 +1076,7 @@ void drawMovementArrows()
 // =====================================
 
 
+
 void createFragment(
     float x, float y, float z,
     float width, float height, float depth,
@@ -1030,12 +1088,16 @@ void createFragment(
     if (width <= 0.001f || depth <= 0.001f)
         return;
 
+    // Get the current layer color using HSV
+    float r, g, b;
+    getLayerColor(level, r, g, b);
+
     fragments.push_back({
         x, y, z,
 
         width, height, depth,
 
-        1.0f, 0.85f, 0.12f,
+        r, g, b,
 
         velocityX,
         0.0f,
@@ -1047,6 +1109,7 @@ void createFragment(
         true
     });
 }
+
 
 void chooseNextBlockType()
 {
@@ -1076,6 +1139,13 @@ void dropBlock()
 
     float overlap;
     bool perfectPlacement = false;
+    // Heavy blocks require at least 70% overlap
+float requiredOverlap = 0.0f;
+
+if (nextBlockType == HEAVY)
+{
+    requiredOverlap = 0.70f;
+}
 
     // =================================
     // X AXIS
@@ -1101,7 +1171,8 @@ void dropBlock()
 
         overlap = right - left;
 
-        if (overlap <= 0.0f)
+       if (overlap <= 0.0f ||
+    overlap < movingWidth * requiredOverlap)
 {
     gameOver = true;
     combo = 0;
@@ -1112,9 +1183,10 @@ void dropBlock()
 }
 
         perfectPlacement =
-            std::fabs(movingX - previous.x)
-                <= PERFECT_TOLERANCE
-            && movingWidth <= previous.width;
+    std::fabs(movingX - previous.x) <= PERFECT_TOLERANCE
+    && std::fabs(movingZ - previous.z) <= PERFECT_TOLERANCE
+    && movingWidth <= previous.width
+    && movingDepth <= previous.depth;
 
         if (perfectPlacement)
         {
@@ -1180,7 +1252,8 @@ void dropBlock()
 
         overlap = back - front;
 
-        if (overlap <= 0.0f)
+       if (overlap <= 0.0f ||
+    overlap < movingDepth * requiredOverlap)
 {
     gameOver = true;
     combo = 0;
@@ -1262,6 +1335,14 @@ void dropBlock()
     // ADD NEW LAYER
     // =================================
 
+    // Fragile block breaks on imperfect placement
+if (nextBlockType == FRAGILE && !perfectPlacement)
+{
+    gameOver = true;
+    combo = 0;
+    saveBestScore();
+    return;
+}
     float r, g, b;
 
     getLayerColor(level, r, g, b);
@@ -1282,22 +1363,19 @@ currentTowerRecord.push_back({
     movingZ,
     movingWidth,
     blockHeight,
-    movingDepth
+    movingDepth,
+
+    movingX - previous.x,
+    movingZ - previous.z
 });
 // Bonus block reward
 if (nextBlockType == BONUS)
 {
     bonusScore += 5;
-    score += 5;
+
 }
 
-// Fragile block penalty
-if (nextBlockType == FRAGILE && !perfectPlacement)
-{
-    gameOver = true;
-    saveBestScore();
-    return;
-}
+
 
 // Choose next block
 chooseNextBlockType();
@@ -1305,6 +1383,7 @@ chooseNextBlockType();
 checkTowerStability();
 
 score++;
+saveBestScore();
 level++;
     // =================================
     // ALTERNATE X AND Z
@@ -1414,6 +1493,15 @@ void drawHUD()
     drawText(25, 670, text);
     sprintf(
     text,
+    "BONUS SCORE: %d",
+    bonusScore
+);
+
+glColor3f(1.0f, 0.85f, 0.2f);
+
+drawText(25, 610, text);
+    sprintf(
+    text,
     "BLOCK SIZE: %.2f x %.2f",
     movingWidth,
     movingDepth
@@ -1467,21 +1555,24 @@ drawText(25, 580, text);
     }
 
     if (gameOver)
-    {
-        glColor3f(1.0f, 0.3f, 0.4f);
+{
+    glColor3f(1.0f, 0.3f, 0.4f);
 
-        drawText(
-            280, 370,
-            "GAME OVER"
-        );
+    drawText(350, 420, "GAME OVER");
 
-        glColor3f(1.0f, 1.0f, 1.0f);
+    glColor3f(1.0f, 1.0f, 1.0f);
 
-        drawText(
-            260, 335,
-            "PRESS R TO RESTART"
-        );
-    }
+    sprintf(text, "FINAL SCORE: %d", score);
+    drawText(350, 385, text);
+
+    sprintf(text, "FINAL LEVEL: %d", level);
+    drawText(350, 355, text);
+
+    sprintf(text, "BEST SCORE: %d", bestScore);
+    drawText(350, 325, text);
+
+    drawText(320, 275, "PRESS R TO RESTART");
+}
 
     glPopMatrix();
 
